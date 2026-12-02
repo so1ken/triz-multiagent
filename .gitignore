@@ -1,3 +1,14 @@
+# IntelliJ IDEA
+.idea/
+
+# Environment variables and secrets
+.env
+.env.*
+!.env.example
+
+# Logs
+*.log
+
 .gradle
 build/
 !gradle/wrapper/gradle-wrapper.jar
