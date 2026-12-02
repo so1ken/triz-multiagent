@@ -4,8 +4,11 @@ package org.example;
 import dev.langchain4j.model.openai.OpenAiChatModel;
 import dev.langchain4j.service.AiServices;
 import org.example.agent.ProblemAnalysisAgent;
+import org.example.domain.AnalysisStatus;
 import org.example.domain.ProblemAnalysis;
+import org.example.validation.ProblemAnalysisValidator;
 
+import java.time.Duration;
 import java.util.List;
 import java.util.Scanner;
 
@@ -23,23 +26,33 @@ public class Main {
                 "EMPTY"
         );
 
-        String modelName = System.getenv("TRIZ_LLM_MODEL");
+        String modelName = getEnv(
+                "TRIZ_LLM_MODEL",
+                null
+        );
 
         if (modelName == null || modelName.isBlank()) {
-            throw new IllegalStateException(
-                    "Не задана переменная TRIZ_LLM_MODEL"
+            System.err.println(
+                    "Не задана переменная TRIZ_LLM_MODEL."
             );
+            return;
         }
 
         OpenAiChatModel model = OpenAiChatModel.builder()
                 .baseUrl(baseUrl)
                 .apiKey(apiKey)
                 .modelName(modelName)
-                .temperature(0.2)
+                .temperature(0.1)
+                .responseFormat("json_object")
+                .timeout(Duration.ofSeconds(120))
+                .maxRetries(1)
                 .build();
 
         ProblemAnalysisAgent agent =
                 AiServices.create(ProblemAnalysisAgent.class, model);
+
+        ProblemAnalysisValidator validator =
+                new ProblemAnalysisValidator();
 
         try (Scanner scanner = new Scanner(System.in)) {
 
@@ -49,37 +62,106 @@ public class Main {
             String description = scanner.nextLine().trim();
 
             if (description.isEmpty()) {
-                System.out.println("Описание не может быть пустым.");
+                System.out.println(
+                        "Описание проблемы не может быть пустым."
+                );
                 return;
             }
 
-            System.out.println("\nАнализ инженерной проблемы...\n");
+            System.out.println("\nВыполняется анализ проблемы...\n");
 
-            ProblemAnalysis analysis = agent.analyze(description);
+            ProblemAnalysis analysis;
 
-            System.out.println("=== Результат анализа ===");
+            try {
+                analysis = agent.analyze(description);
+            } catch (RuntimeException exception) {
+                System.err.println("Не удалось выполнить анализ.");
+                System.err.println(
+                        "Тип ошибки: " + exception.getClass().getSimpleName()
+                );
+                System.err.println(
+                        "Подробности: " + exception.getMessage()
+                );
+                System.err.println(
+                        "Проверьте доступность API, модель и настройки подключения."
+                );
+                return;
+            }
 
-            System.out.println("Техническая система: "
-                    + analysis.technicalSystem());
+            List<String> errors = validator.validate(analysis);
 
-            System.out.println("Назначение: "
-                    + analysis.purpose());
+            if (!errors.isEmpty()) {
+                System.err.println(
+                        "Результат анализа не прошёл проверку:"
+                );
 
-            System.out.println("Основная функция: "
-                    + analysis.mainFunction());
+                errors.forEach(error ->
+                        System.err.println("- " + error)
+                );
 
-            printList("Компоненты", analysis.components());
-            printList("Параметры", analysis.parameters());
-            printList("Ограничения", analysis.constraints());
-            printList("Недостающая информация",
-                    analysis.missingInformation());
+                return;
+            }
+
+            printAnalysis(analysis);
+        }
+    }
+
+    private static void printAnalysis(ProblemAnalysis analysis) {
+
+        System.out.println("=== Результат анализа ===");
+
+        String statusText = switch (analysis.status()) {
+            case READY_FOR_CONTRADICTION_ANALYSIS ->
+                    "Готов к анализу противоречия";
+
+            case NEEDS_CLARIFICATION ->
+                    "Требуется уточнение";
+
+            case OUT_OF_SCOPE ->
+                    "Задача вне области применения";
+        };
+
+        System.out.println("Статус: " + statusText);
+        System.out.println("Обоснование: " + analysis.statusReason());
+
+        if (analysis.status() == AnalysisStatus.OUT_OF_SCOPE) {
+            return;
+        }
+
+        System.out.println("\nТехническая система: "
+                + analysis.technicalSystem());
+
+        printValue("Назначение", analysis.purpose());
+        printValue("Основная функция", analysis.mainFunction());
+        printValue("Желаемое изменение", analysis.desiredChange());
+
+        printValue(
+                "Нежелательное последствие",
+                analysis.undesiredConsequence()
+        );
+
+        printList("Компоненты", analysis.components());
+        printList("Параметры", analysis.parameters());
+        printList("Ограничения", analysis.constraints());
+        printList("Установленные факты", analysis.explicitFacts());
+        printList("Предположения", analysis.assumptions());
+        printList(
+                "Недостающая информация",
+                analysis.missingInformation()
+        );
+    }
+
+    private static void printValue(String title, String value) {
+        if (value != null && !value.isBlank()) {
+            System.out.println(title + ": " + value);
         }
     }
 
     private static void printList(String title, List<String> items) {
+
         System.out.println("\n" + title + ":");
 
-        if (items == null || items.isEmpty()) {
+        if (items.isEmpty()) {
             System.out.println("  Нет данных");
             return;
         }
